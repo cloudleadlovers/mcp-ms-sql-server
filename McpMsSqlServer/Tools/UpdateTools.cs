@@ -31,7 +31,6 @@ public static class UpdateTools
                 return JsonSerializer.Serialize(new { error = "Write operations are not allowed for this configuration" });
             }
 
-            // Validate WHERE clause requirement
             if (config.Security.RequireWhereClause && string.IsNullOrWhiteSpace(whereClause))
             {
                 return JsonSerializer.Serialize(new { error = "WHERE clause is required for UPDATE operations in this configuration" });
@@ -39,14 +38,16 @@ public static class UpdateTools
 
             var schemaName = config.AllowedSchema;
 
-            // Validate table access
             var validationResult = await securityService.ValidateTableAccessAsync(schemaName, tableName);
             if (!validationResult.IsValid)
             {
                 return JsonSerializer.Serialize(new { error = validationResult.ErrorMessage });
             }
 
-            // Parse update data
+            // Sanitize identifiers
+            var safeSchema = SecurityService.SanitizeIdentifier(schemaName);
+            var safeTable = SecurityService.SanitizeIdentifier(tableName);
+
             Dictionary<string, object?> updateValues;
             try
             {
@@ -62,7 +63,6 @@ public static class UpdateTools
                 return JsonSerializer.Serialize(new { error = "No update values provided" });
             }
 
-            // Validate WHERE clause
             var whereValidation = await securityService.ValidateWhereClauseAsync(whereClause);
             if (!whereValidation.IsValid)
             {
@@ -80,20 +80,19 @@ public static class UpdateTools
 
             try
             {
-                // First, count affected rows
-                var countQuery = $"SELECT COUNT(*) FROM [{schemaName}].[{tableName}] WHERE {whereClause}";
+                // Count affected rows
+                var countQuery = $"SELECT COUNT(*) FROM [{safeSchema}].[{safeTable}] WHERE {whereClause}";
                 using var countCommand = new SqlCommand(countQuery, connection, transaction);
-                var affectedRowsCount = (int)await countCommand.ExecuteScalarAsync();
+                var affectedRowsCount = (int)(await countCommand.ExecuteScalarAsync() ?? 0);
 
-                // Check max rows limit
                 if (affectedRowsCount > config.Security.MaxRowsPerUpdate)
                 {
-                    return JsonSerializer.Serialize(new { 
-                        error = $"Update would affect {affectedRowsCount} rows, which exceeds the maximum allowed ({config.Security.MaxRowsPerUpdate})" 
+                    return JsonSerializer.Serialize(new {
+                        error = $"Update would affect {affectedRowsCount} rows, which exceeds the maximum allowed ({config.Security.MaxRowsPerUpdate})"
                     });
                 }
 
-                // Build UPDATE statement
+                // Build UPDATE with sanitized column names and parameterized values
                 var setClause = new StringBuilder();
                 var parameters = new List<SqlParameter>();
                 var index = 0;
@@ -102,20 +101,21 @@ public static class UpdateTools
                 {
                     if (setClause.Length > 0)
                         setClause.Append(", ");
-                    
-                    setClause.Append($"[{kvp.Key}] = @p{index}");
-                    
+
+                    var safeColumn = SecurityService.SanitizeIdentifier(kvp.Key);
+                    setClause.Append($"[{safeColumn}] = @p{index}");
+
                     var value = kvp.Value;
                     if (value is JsonElement jsonValue)
                     {
                         value = ConvertJsonElement(jsonValue);
                     }
-                    
+
                     parameters.Add(new SqlParameter($"@p{index}", value ?? DBNull.Value));
                     index++;
                 }
 
-                var updateQuery = $"UPDATE [{schemaName}].[{tableName}] SET {setClause} WHERE {whereClause}";
+                var updateQuery = $"UPDATE [{safeSchema}].[{safeTable}] SET {setClause} WHERE {whereClause}";
 
                 using var updateCommand = new SqlCommand(updateQuery, connection, transaction);
                 updateCommand.CommandTimeout = config.QuerySettings.TimeoutSeconds;
@@ -128,23 +128,22 @@ public static class UpdateTools
                     await transaction!.CommitAsync();
                 }
 
-                // Audit logging
+                // Audit logging — log row count only, not WHERE clause (may contain PII)
                 if (config.Security.AuditOperations && updatedRows > 0)
                 {
                     await transactionService.LogOperationAsync(
                         "UPDATE",
-                        $"{schemaName}.{tableName}",
-                        $"Updated {updatedRows} records. WHERE: {whereClause}");
+                        $"{safeSchema}.{safeTable}",
+                        $"Updated {updatedRows} records");
                 }
 
                 return JsonSerializer.Serialize(new
                 {
                     success = true,
-                    updatedRows = updatedRows,
-                    whereClause = whereClause
+                    updatedRows = updatedRows
                 }, new JsonSerializerOptions { WriteIndented = true });
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 if (useTransaction && transaction != null)
                 {
@@ -153,9 +152,13 @@ public static class UpdateTools
                 throw;
             }
         }
-        catch (Exception ex)
+        catch (SqlException)
         {
-            return JsonSerializer.Serialize(new { error = ex.Message });
+            return JsonSerializer.Serialize(new { error = "A database error occurred while updating records" });
+        }
+        catch (Exception ex) when (ex is not SqlException)
+        {
+            return JsonSerializer.Serialize(new { error = "An unexpected error occurred while updating records" });
         }
     }
 

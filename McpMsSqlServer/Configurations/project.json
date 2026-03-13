@@ -1,0 +1,27 @@
+{
+  "name": "leadlovers",
+  "connectionString": "Data Source=lsql-interno.leadlovers.site,1433;Initial Catalog=leadlovers;User Id=sys.app;Password=ZQ624hL4i9Z3D7o3;Connection Timeout=600;Command Timeout=300;Max Pool Size=25;TrustServerCertificate=true",
+  "allowedSchema": "dbo",
+  "permissions": {
+    "allowRead": true,
+    "allowWrite": true,
+    "allowDelete": true,
+    "allowSchemaChanges": true
+  },
+  "security": {
+    "requireWhereClause": true,
+    "maxRowsPerQuery": 1000,
+    "maxRowsPerUpdate": 100,
+    "maxRowsPerDelete": 10,
+    "auditOperations": true,
+    "backupRecommendations": false
+  },
+  "querySettings": {
+    "timeoutSeconds": 30,
+    "enableQueryPlan": true,
+    "allowJoins": true,
+    "allowSubqueries": true
+  },
+  "restrictedTables": [],
+  "allowedOperations": ["SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "DROP"]
+}

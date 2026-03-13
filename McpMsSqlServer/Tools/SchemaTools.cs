@@ -36,9 +36,13 @@ public static class SchemaTools
                 return await GetAllTablesInSchema(connection, schemaName);
             }
         }
-        catch (Exception ex)
+        catch (SqlException)
         {
-            return JsonSerializer.Serialize(new { error = ex.Message });
+            return JsonSerializer.Serialize(new { error = "A database error occurred while retrieving schema info" });
+        }
+        catch (Exception)
+        {
+            return JsonSerializer.Serialize(new { error = "An unexpected error occurred while retrieving schema info" });
         }
     }
 

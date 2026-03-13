@@ -10,6 +10,8 @@ namespace McpMsSqlServer.Tools;
 [McpServerToolType]
 public static class DataDiscoveryTool
 {
+    private const int MaxSampleSize = 10000;
+
     [McpServerTool]
     [Description("Search for tables and columns by name patterns and discover relationships")]
     public static async Task<string> DiscoverData(
@@ -27,8 +29,7 @@ public static class DataDiscoveryTool
             }
 
             var config = configService.CurrentConfig;
-            
-            // Default values
+
             searchType ??= "both";
 
             var discoveryResult = new DataDiscoveryResult();
@@ -36,7 +37,6 @@ public static class DataDiscoveryTool
             using var connection = databaseService.CreateConnection();
             await connection.OpenAsync();
 
-            // Search based on type
             searchType = searchType.ToLower();
             if (searchType == "table" || searchType == "both")
             {
@@ -48,7 +48,6 @@ public static class DataDiscoveryTool
                 discoveryResult.Columns = await SearchColumns(connection, config.AllowedSchema, searchPattern);
             }
 
-            // Get relationships for found tables
             var allTables = discoveryResult.Tables.Select(t => t.TableName)
                 .Union(discoveryResult.Columns.Select(c => c.TableName))
                 .Distinct()
@@ -59,10 +58,10 @@ public static class DataDiscoveryTool
                 discoveryResult.Relationships = await DiscoverRelationships(connection, config.AllowedSchema, allTables);
             }
 
-            // Get data profiling if requested
             if (includeDataProfile && allTables.Any())
             {
-                discoveryResult.DataProfiles = await ProfileData(connection, config.AllowedSchema, allTables.Take(10).ToList());
+                var maxRows = config.Security.MaxRowsPerQuery;
+                discoveryResult.DataProfiles = await ProfileData(connection, config.AllowedSchema, allTables.Take(10).ToList(), maxRows);
             }
 
             return JsonSerializer.Serialize(new
@@ -72,9 +71,9 @@ public static class DataDiscoveryTool
                 summary = GenerateDiscoverySummary(discoveryResult)
             }, new JsonSerializerOptions { WriteIndented = true });
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            return JsonSerializer.Serialize(new { error = $"Data discovery error: {ex.Message}" });
+            return JsonSerializer.Serialize(new { error = "Data discovery error occurred" });
         }
     }
 
@@ -95,11 +94,9 @@ public static class DataDiscoveryTool
             }
 
             var config = configService.CurrentConfig;
-            
-            // Default values are already set by parameters
 
             var tables = tableNames.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
-            
+
             var relationshipAnalysis = new RelationshipAnalysis
             {
                 AnalyzedTables = tables,
@@ -112,10 +109,8 @@ public static class DataDiscoveryTool
             using var connection = databaseService.CreateConnection();
             await connection.OpenAsync();
 
-            // Get all foreign keys for the tables
             relationshipAnalysis.ForeignKeys = await GetForeignKeys(connection, config.AllowedSchema, tables);
 
-            // Build referencing/referenced tables maps
             foreach (var table in tables)
             {
                 if (includeReferencingTables)
@@ -129,13 +124,11 @@ public static class DataDiscoveryTool
                 }
             }
 
-            // Build dependency tree
             foreach (var table in tables)
             {
                 relationshipAnalysis.DependencyTree[table] = await BuildDependencyTree(connection, config.AllowedSchema, table, new HashSet<string>());
             }
 
-            // Generate relationship diagram
             var diagram = GenerateRelationshipDiagram(relationshipAnalysis);
 
             return JsonSerializer.Serialize(new
@@ -146,9 +139,9 @@ public static class DataDiscoveryTool
                 suggestions = GenerateRelationshipSuggestions(relationshipAnalysis)
             }, new JsonSerializerOptions { WriteIndented = true });
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            return JsonSerializer.Serialize(new { error = $"Relationship analysis error: {ex.Message}" });
+            return JsonSerializer.Serialize(new { error = "Relationship analysis error occurred" });
         }
     }
 
@@ -168,12 +161,13 @@ public static class DataDiscoveryTool
             }
 
             var config = configService.CurrentConfig;
-            
-            // Default value
-            sampleSize = sampleSize > 0 ? sampleSize : 1000;
+
+            // Cap sampleSize to MaxRowsPerQuery
+            var maxAllowed = Math.Min(config.Security.MaxRowsPerQuery, MaxSampleSize);
+            sampleSize = sampleSize > 0 ? Math.Min(sampleSize, maxAllowed) : Math.Min(1000, maxAllowed);
 
             var tables = tableNames.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
-            
+
             var qualityProfiles = new List<DataQualityProfile>();
 
             using var connection = databaseService.CreateConnection();
@@ -196,18 +190,18 @@ public static class DataDiscoveryTool
                 recommendations = GenerateDataQualityRecommendations(qualityProfiles)
             }, new JsonSerializerOptions { WriteIndented = true });
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            return JsonSerializer.Serialize(new { error = $"Data quality profiling error: {ex.Message}" });
+            return JsonSerializer.Serialize(new { error = "Data quality profiling error occurred" });
         }
     }
 
     private static async Task<List<TableSearchResult>> SearchTables(SqlConnection connection, string schema, string pattern)
     {
         var results = new List<TableSearchResult>();
-        
+
         var query = @"
-            SELECT 
+            SELECT
                 t.TABLE_NAME,
                 t.TABLE_TYPE,
                 p.rows as RowCount,
@@ -240,9 +234,9 @@ public static class DataDiscoveryTool
     private static async Task<List<ColumnSearchResult>> SearchColumns(SqlConnection connection, string schema, string pattern)
     {
         var results = new List<ColumnSearchResult>();
-        
+
         var query = @"
-            SELECT 
+            SELECT
                 c.TABLE_NAME,
                 c.COLUMN_NAME,
                 c.DATA_TYPE,
@@ -283,9 +277,9 @@ public static class DataDiscoveryTool
     private static async Task<List<TableRelationship>> DiscoverRelationships(SqlConnection connection, string schema, List<string> tables)
     {
         var relationships = new List<TableRelationship>();
-        
+
         var query = @"
-            SELECT 
+            SELECT
                 fk.name AS FK_Name,
                 OBJECT_NAME(fk.parent_object_id) AS FK_Table,
                 COL_NAME(fkc.parent_object_id, fkc.parent_column_id) AS FK_Column,
@@ -322,25 +316,31 @@ public static class DataDiscoveryTool
         return relationships;
     }
 
-    private static async Task<List<DataProfile>> ProfileData(SqlConnection connection, string schema, List<string> tables)
+    /// <summary>
+    /// Profile data using only parameterized queries and sanitized identifiers.
+    /// Column names come from INFORMATION_SCHEMA (trusted), but are still sanitized before interpolation.
+    /// </summary>
+    private static async Task<List<DataProfile>> ProfileData(SqlConnection connection, string schema, List<string> tables, int maxRows)
     {
         var profiles = new List<DataProfile>();
+        var safeSchema = SecurityService.SanitizeIdentifier(schema);
 
         foreach (var table in tables)
         {
+            var safeTable = SecurityService.SanitizeIdentifier(table);
             var profile = new DataProfile { TableName = table, ColumnProfiles = new List<ColumnProfile>() };
-            
-            // Get column information
+
+            // Get column information from INFORMATION_SCHEMA (parameterized)
             var columnsQuery = @"
-                SELECT COLUMN_NAME, DATA_TYPE 
-                FROM INFORMATION_SCHEMA.COLUMNS 
+                SELECT COLUMN_NAME, DATA_TYPE
+                FROM INFORMATION_SCHEMA.COLUMNS
                 WHERE TABLE_SCHEMA = @schema AND TABLE_NAME = @table
                 ORDER BY ORDINAL_POSITION";
-            
+
             using var columnsCmd = new SqlCommand(columnsQuery, connection);
             columnsCmd.Parameters.AddWithValue("@schema", schema);
             columnsCmd.Parameters.AddWithValue("@table", table);
-            
+
             var columns = new List<(string name, string type)>();
             using (var reader = await columnsCmd.ExecuteReaderAsync())
             {
@@ -350,49 +350,47 @@ public static class DataDiscoveryTool
                 }
             }
 
-            // Profile each column
             foreach (var (columnName, dataType) in columns)
             {
+                var safeColumn = SecurityService.SanitizeIdentifier(columnName);
                 var columnProfile = new ColumnProfile
                 {
                     ColumnName = columnName,
                     DataType = dataType
                 };
 
-                // Get basic statistics
                 var statsQuery = $@"
-                    SELECT 
+                    SELECT
                         COUNT(*) as TotalRows,
-                        COUNT(DISTINCT [{columnName}]) as DistinctValues,
-                        COUNT(CASE WHEN [{columnName}] IS NULL THEN 1 END) as NullCount
-                    FROM [{schema}].[{table}]";
+                        COUNT(DISTINCT [{safeColumn}]) as DistinctValues,
+                        COUNT(CASE WHEN [{safeColumn}] IS NULL THEN 1 END) as NullCount
+                    FROM [{safeSchema}].[{safeTable}]";
 
                 using var statsCmd = new SqlCommand(statsQuery, connection);
                 using var statsReader = await statsCmd.ExecuteReaderAsync();
-                
+
                 if (await statsReader.ReadAsync())
                 {
                     columnProfile.TotalRows = statsReader.GetInt32(0);
                     columnProfile.DistinctValues = statsReader.GetInt32(1);
                     columnProfile.NullCount = statsReader.GetInt32(2);
-                    columnProfile.NullPercentage = columnProfile.TotalRows > 0 
-                        ? (columnProfile.NullCount * 100.0 / columnProfile.TotalRows) 
+                    columnProfile.NullPercentage = columnProfile.TotalRows > 0
+                        ? (columnProfile.NullCount * 100.0 / columnProfile.TotalRows)
                         : 0;
                 }
 
-                // Get min/max for numeric and date types
                 if (IsNumericType(dataType) || IsDateType(dataType))
                 {
                     var minMaxQuery = $@"
-                        SELECT 
-                            MIN([{columnName}]) as MinValue,
-                            MAX([{columnName}]) as MaxValue
-                        FROM [{schema}].[{table}]
-                        WHERE [{columnName}] IS NOT NULL";
+                        SELECT
+                            MIN([{safeColumn}]) as MinValue,
+                            MAX([{safeColumn}]) as MaxValue
+                        FROM [{safeSchema}].[{safeTable}]
+                        WHERE [{safeColumn}] IS NOT NULL";
 
                     using var minMaxCmd = new SqlCommand(minMaxQuery, connection);
                     using var minMaxReader = await minMaxCmd.ExecuteReaderAsync();
-                    
+
                     if (await minMaxReader.ReadAsync() && !minMaxReader.IsDBNull(0))
                     {
                         columnProfile.MinValue = minMaxReader.GetValue(0).ToString();
@@ -412,9 +410,9 @@ public static class DataDiscoveryTool
     private static async Task<List<ForeignKeyInfo>> GetForeignKeys(SqlConnection connection, string schema, List<string> tables)
     {
         var foreignKeys = new List<ForeignKeyInfo>();
-        
+
         var query = @"
-            SELECT 
+            SELECT
                 fk.name AS ConstraintName,
                 OBJECT_NAME(fk.parent_object_id) AS FKTable,
                 STUFF((SELECT ', ' + COL_NAME(fkc2.parent_object_id, fkc2.parent_column_id)
@@ -454,7 +452,7 @@ public static class DataDiscoveryTool
     private static async Task<List<string>> GetReferencingTables(SqlConnection connection, string schema, string table)
     {
         var referencingTables = new List<string>();
-        
+
         var query = @"
             SELECT DISTINCT OBJECT_NAME(fk.parent_object_id) AS ReferencingTable
             FROM sys.foreign_keys fk
@@ -478,7 +476,7 @@ public static class DataDiscoveryTool
     private static async Task<List<string>> GetReferencedTables(SqlConnection connection, string schema, string table)
     {
         var referencedTables = new List<string>();
-        
+
         var query = @"
             SELECT DISTINCT OBJECT_NAME(fk.referenced_object_id) AS ReferencedTable
             FROM sys.foreign_keys fk
@@ -507,7 +505,7 @@ public static class DataDiscoveryTool
         }
 
         visited.Add(table);
-        
+
         var node = new DependencyNode
         {
             TableName = table,
@@ -528,19 +526,21 @@ public static class DataDiscoveryTool
     {
         try
         {
+            var safeSchema = SecurityService.SanitizeIdentifier(schema);
+            var safeTable = SecurityService.SanitizeIdentifier(table);
+
             var profile = new DataQualityProfile
             {
                 TableName = table,
                 ColumnQualityMetrics = new List<ColumnQualityMetric>()
             };
 
-            // Get total row count
-            var countQuery = $"SELECT COUNT(*) FROM [{schema}].[{table}]";
+            var countQuery = $"SELECT COUNT(*) FROM [{safeSchema}].[{safeTable}]";
             using var countCmd = new SqlCommand(countQuery, connection);
             var countResult = await countCmd.ExecuteScalarAsync();
             profile.TotalRows = countResult == null ? 0 : (int)countResult;
 
-            // Get columns
+            // Get columns from INFORMATION_SCHEMA (parameterized)
             var columnsQuery = @"
                 SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE
                 FROM INFORMATION_SCHEMA.COLUMNS
@@ -552,7 +552,7 @@ public static class DataDiscoveryTool
             {
                 columnsCmd.Parameters.AddWithValue("@schema", schema);
                 columnsCmd.Parameters.AddWithValue("@table", table);
-                
+
                 using var reader = await columnsCmd.ExecuteReaderAsync();
                 while (await reader.ReadAsync())
                 {
@@ -560,9 +560,9 @@ public static class DataDiscoveryTool
                 }
             }
 
-            // Profile each column
             foreach (var (columnName, dataType, isNullable) in columns)
             {
+                var safeColumn = SecurityService.SanitizeIdentifier(columnName);
                 var metric = new ColumnQualityMetric
                 {
                     ColumnName = columnName,
@@ -570,18 +570,18 @@ public static class DataDiscoveryTool
                     IsNullable = isNullable
                 };
 
-                // Get quality metrics
+                // sampleSize is already capped; use parameterized TOP
                 var metricsQuery = $@"
-                    SELECT TOP (@sampleSize)
+                    SELECT
                         COUNT(*) as SampleSize,
-                        COUNT(DISTINCT [{columnName}]) as DistinctCount,
-                        COUNT(CASE WHEN [{columnName}] IS NULL THEN 1 END) as NullCount,
-                        COUNT(CASE WHEN LTRIM(RTRIM(CAST([{columnName}] as VARCHAR(MAX)))) = '' THEN 1 END) as EmptyCount
-                    FROM [{schema}].[{table}]";
+                        COUNT(DISTINCT [{safeColumn}]) as DistinctCount,
+                        COUNT(CASE WHEN [{safeColumn}] IS NULL THEN 1 END) as NullCount,
+                        COUNT(CASE WHEN LTRIM(RTRIM(CAST([{safeColumn}] as VARCHAR(MAX)))) = '' THEN 1 END) as EmptyCount
+                    FROM (SELECT TOP (@sampleSize) [{safeColumn}] FROM [{safeSchema}].[{safeTable}]) AS sampled";
 
                 using var metricsCmd = new SqlCommand(metricsQuery, connection);
                 metricsCmd.Parameters.AddWithValue("@sampleSize", sampleSize);
-                
+
                 using var metricsReader = await metricsCmd.ExecuteReaderAsync();
                 if (await metricsReader.ReadAsync())
                 {
@@ -589,22 +589,20 @@ public static class DataDiscoveryTool
                     metric.DistinctCount = metricsReader.GetInt32(1);
                     metric.NullCount = metricsReader.GetInt32(2);
                     metric.EmptyCount = metricsReader.GetInt32(3);
-                    
+
                     metric.NullPercentage = sampleCount > 0 ? (metric.NullCount * 100.0 / sampleCount) : 0;
                     metric.EmptyPercentage = sampleCount > 0 ? (metric.EmptyCount * 100.0 / sampleCount) : 0;
                     metric.UniquePercentage = sampleCount > 0 ? (metric.DistinctCount * 100.0 / sampleCount) : 0;
                 }
 
-                // Check for patterns in string columns
                 if (IsStringType(dataType))
                 {
-                    await CheckStringPatterns(connection, schema, table, columnName, metric, sampleSize);
+                    await CheckStringPatterns(connection, safeSchema, safeTable, safeColumn, metric, sampleSize);
                 }
 
                 profile.ColumnQualityMetrics.Add(metric);
             }
 
-            // Calculate overall quality score
             profile.OverallQualityScore = CalculateQualityScore(profile);
 
             return profile;
@@ -615,22 +613,22 @@ public static class DataDiscoveryTool
         }
     }
 
-    private static async Task CheckStringPatterns(SqlConnection connection, string schema, string table, string column, ColumnQualityMetric metric, int sampleSize)
+    private static async Task CheckStringPatterns(SqlConnection connection, string safeSchema, string safeTable, string safeColumn, ColumnQualityMetric metric, int sampleSize)
     {
-        // Check for common patterns
+        // Top frequent values — all identifiers already sanitized by caller
         var patternQuery = $@"
             SELECT TOP 10
-                [{column}] as Value,
+                [{safeColumn}] as Value,
                 COUNT(*) as Frequency
-            FROM [{schema}].[{table}]
-            WHERE [{column}] IS NOT NULL
-            GROUP BY [{column}]
+            FROM [{safeSchema}].[{safeTable}]
+            WHERE [{safeColumn}] IS NOT NULL
+            GROUP BY [{safeColumn}]
             ORDER BY COUNT(*) DESC";
 
         var patterns = new List<string>();
         using var cmd = new SqlCommand(patternQuery, connection);
         using var reader = await cmd.ExecuteReaderAsync();
-        
+
         while (await reader.ReadAsync())
         {
             patterns.Add($"{reader.GetString(0)} ({reader.GetInt32(1)} occurrences)");
@@ -638,20 +636,19 @@ public static class DataDiscoveryTool
 
         metric.CommonPatterns = patterns;
 
-        // Check for potential issues
         var issues = new List<string>();
-        
+
         // Check for leading/trailing spaces
         var spaceCheckQuery = $@"
             SELECT COUNT(*)
-            FROM (SELECT TOP (@sampleSize) [{column}] FROM [{schema}].[{table}] WHERE [{column}] IS NOT NULL) t
-            WHERE [{column}] != LTRIM(RTRIM([{column}]))";
-        
+            FROM (SELECT TOP (@sampleSize) [{safeColumn}] FROM [{safeSchema}].[{safeTable}] WHERE [{safeColumn}] IS NOT NULL) t
+            WHERE [{safeColumn}] != LTRIM(RTRIM([{safeColumn}]))";
+
         using var spaceCmd = new SqlCommand(spaceCheckQuery, connection);
         spaceCmd.Parameters.AddWithValue("@sampleSize", sampleSize);
         var spacesResult = await spaceCmd.ExecuteScalarAsync();
         var spacesCount = spacesResult == null ? 0 : (int)spacesResult;
-        
+
         if (spacesCount > 0)
         {
             issues.Add($"{spacesCount} values with leading/trailing spaces");
@@ -665,29 +662,26 @@ public static class DataDiscoveryTool
         if (!profile.ColumnQualityMetrics.Any()) return 100.0;
 
         var scores = new List<double>();
-        
+
         foreach (var metric in profile.ColumnQualityMetrics)
         {
             var score = 100.0;
-            
-            // Deduct for nulls in non-nullable columns
+
             if (!metric.IsNullable && metric.NullPercentage > 0)
             {
                 score -= metric.NullPercentage;
             }
-            
-            // Deduct for empty values
+
             if (metric.EmptyPercentage > 5)
             {
                 score -= Math.Min(20, metric.EmptyPercentage / 2);
             }
-            
-            // Deduct for data quality issues
+
             if (metric.DataQualityIssues?.Any() == true)
             {
                 score -= metric.DataQualityIssues.Count * 5;
             }
-            
+
             scores.Add(Math.Max(0, score));
         }
 
@@ -699,7 +693,7 @@ public static class DataDiscoveryTool
         var diagram = new StringBuilder();
         diagram.AppendLine("Table Relationship Diagram:");
         diagram.AppendLine("==========================");
-        
+
         foreach (var fk in analysis.ForeignKeys)
         {
             diagram.AppendLine($"{fk.ForeignKeyTable} --> {fk.ReferencedTable}");
@@ -713,13 +707,11 @@ public static class DataDiscoveryTool
     {
         var suggestions = new List<string>();
 
-        // Check for missing indexes on foreign keys
         foreach (var fk in analysis.ForeignKeys)
         {
             suggestions.Add($"Consider indexing foreign key columns: {fk.ForeignKeyTable}.{fk.ForeignKeyColumns}");
         }
 
-        // Check for circular dependencies
         foreach (var node in analysis.DependencyTree.Values)
         {
             if (HasCircularDependency(node, new HashSet<string>()))
@@ -728,7 +720,6 @@ public static class DataDiscoveryTool
             }
         }
 
-        // Check for orphaned tables
         foreach (var table in analysis.AnalyzedTables)
         {
             if (!analysis.ReferencingTables.ContainsKey(table) || !analysis.ReferencingTables[table].Any())
@@ -747,36 +738,36 @@ public static class DataDiscoveryTool
     {
         if (node.IsCircular) return true;
         if (visited.Contains(node.TableName)) return true;
-        
+
         visited.Add(node.TableName);
-        
+
         foreach (var dependency in node.Dependencies)
         {
             if (HasCircularDependency(dependency, new HashSet<string>(visited)))
                 return true;
         }
-        
+
         return false;
     }
 
     private static string GenerateDiscoverySummary(DataDiscoveryResult result)
     {
         var summary = new StringBuilder();
-        
+
         if (result.Tables.Any())
         {
             summary.AppendLine($"Found {result.Tables.Count} matching tables");
             var totalRows = result.Tables.Sum(t => t.RowCount);
             summary.AppendLine($"Total rows across all tables: {totalRows:N0}");
         }
-        
+
         if (result.Columns.Any())
         {
             summary.AppendLine($"Found {result.Columns.Count} matching columns");
             var uniqueTables = result.Columns.Select(c => c.TableName).Distinct().Count();
             summary.AppendLine($"Columns spread across {uniqueTables} tables");
         }
-        
+
         if (result.Relationships.Any())
         {
             summary.AppendLine($"Discovered {result.Relationships.Count} relationships");
@@ -788,13 +779,13 @@ public static class DataDiscoveryTool
     private static string GenerateDataQualitySummary(List<DataQualityProfile> profiles)
     {
         var summary = new StringBuilder();
-        
+
         var avgQualityScore = profiles.Average(p => p.OverallQualityScore);
         summary.AppendLine($"Average data quality score: {avgQualityScore:F1}%");
-        
+
         var totalRows = profiles.Sum(p => p.TotalRows);
         summary.AppendLine($"Total rows analyzed: {totalRows:N0}");
-        
+
         var tablesWithIssues = profiles.Count(p => p.ColumnQualityMetrics.Any(m => m.DataQualityIssues?.Any() == true));
         if (tablesWithIssues > 0)
         {
@@ -810,31 +801,28 @@ public static class DataDiscoveryTool
 
         foreach (var profile in profiles)
         {
-            // Check for high null percentages
             var highNullColumns = profile.ColumnQualityMetrics
                 .Where(m => !m.IsNullable && m.NullPercentage > 0)
                 .ToList();
-            
+
             if (highNullColumns.Any())
             {
                 recommendations.Add($"Table '{profile.TableName}' has non-nullable columns with NULL values: {string.Join(", ", highNullColumns.Select(c => c.ColumnName))}");
             }
 
-            // Check for columns with mostly empty values
             var emptyColumns = profile.ColumnQualityMetrics
                 .Where(m => m.EmptyPercentage > 50)
                 .ToList();
-            
+
             if (emptyColumns.Any())
             {
                 recommendations.Add($"Table '{profile.TableName}' has columns with >50% empty values: {string.Join(", ", emptyColumns.Select(c => c.ColumnName))}");
             }
 
-            // Check for potential duplicate issues
             var lowUniqueColumns = profile.ColumnQualityMetrics
                 .Where(m => m.UniquePercentage < 1 && m.DistinctCount == 1)
                 .ToList();
-            
+
             if (lowUniqueColumns.Any())
             {
                 recommendations.Add($"Table '{profile.TableName}' has columns with only one distinct value: {string.Join(", ", lowUniqueColumns.Select(c => c.ColumnName))}");

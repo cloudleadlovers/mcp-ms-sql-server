@@ -29,7 +29,6 @@ public static class DeleteTools
                 return JsonSerializer.Serialize(new { error = "Delete operations are not allowed for this configuration" });
             }
 
-            // Validate WHERE clause requirement
             if (string.IsNullOrWhiteSpace(whereClause))
             {
                 return JsonSerializer.Serialize(new { error = "WHERE clause is required for DELETE operations to prevent accidental mass deletion" });
@@ -37,14 +36,16 @@ public static class DeleteTools
 
             var schemaName = config.AllowedSchema;
 
-            // Validate table access
             var validationResult = await securityService.ValidateTableAccessAsync(schemaName, tableName);
             if (!validationResult.IsValid)
             {
                 return JsonSerializer.Serialize(new { error = validationResult.ErrorMessage });
             }
 
-            // Validate WHERE clause
+            // Sanitize identifiers
+            var safeSchema = SecurityService.SanitizeIdentifier(schemaName);
+            var safeTable = SecurityService.SanitizeIdentifier(tableName);
+
             var whereValidation = await securityService.ValidateWhereClauseAsync(whereClause);
             if (!whereValidation.IsValid)
             {
@@ -62,52 +63,20 @@ public static class DeleteTools
 
             try
             {
-                // First, count affected rows
-                var countQuery = $"SELECT COUNT(*) FROM [{schemaName}].[{tableName}] WHERE {whereClause}";
+                // Count affected rows
+                var countQuery = $"SELECT COUNT(*) FROM [{safeSchema}].[{safeTable}] WHERE {whereClause}";
                 using var countCommand = new SqlCommand(countQuery, connection, transaction);
-                var affectedRowsCount = (int)await countCommand.ExecuteScalarAsync();
+                var affectedRowsCount = (int)(await countCommand.ExecuteScalarAsync() ?? 0);
 
-                // Check max rows limit
                 if (affectedRowsCount > config.Security.MaxRowsPerDelete)
                 {
-                    return JsonSerializer.Serialize(new { 
-                        error = $"Delete would affect {affectedRowsCount} rows, which exceeds the maximum allowed ({config.Security.MaxRowsPerDelete})" 
+                    return JsonSerializer.Serialize(new {
+                        error = $"Delete would affect {affectedRowsCount} rows, which exceeds the maximum allowed ({config.Security.MaxRowsPerDelete})"
                     });
                 }
 
-                // Confirmation for large deletions
-                if (affectedRowsCount > 10)
-                {
-                    // In a real implementation, this might require user confirmation
-                    // For now, we'll just add a warning to the response
-                }
-
-                // Get sample of rows to be deleted for audit trail
-                var sampleQuery = $"SELECT TOP 5 * FROM [{schemaName}].[{tableName}] WHERE {whereClause}";
-                var deletedSample = new List<Dictionary<string, object?>>();
-                
-                using (var sampleCommand = new SqlCommand(sampleQuery, connection, transaction))
-                {
-                    using var reader = await sampleCommand.ExecuteReaderAsync();
-                    var columns = new List<string>();
-                    for (int i = 0; i < reader.FieldCount; i++)
-                    {
-                        columns.Add(reader.GetName(i));
-                    }
-
-                    while (await reader.ReadAsync())
-                    {
-                        var row = new Dictionary<string, object?>();
-                        for (int i = 0; i < reader.FieldCount; i++)
-                        {
-                            row[columns[i]] = reader.IsDBNull(i) ? null : reader.GetValue(i);
-                        }
-                        deletedSample.Add(row);
-                    }
-                }
-
-                // Execute delete
-                var deleteQuery = $"DELETE FROM [{schemaName}].[{tableName}] WHERE {whereClause}";
+                // Execute delete — no sample query, no returning deleted data
+                var deleteQuery = $"DELETE FROM [{safeSchema}].[{safeTable}] WHERE {whereClause}";
                 using var deleteCommand = new SqlCommand(deleteQuery, connection, transaction);
                 deleteCommand.CommandTimeout = config.QuerySettings.TimeoutSeconds;
 
@@ -118,26 +87,23 @@ public static class DeleteTools
                     await transaction!.CommitAsync();
                 }
 
-                // Audit logging
+                // Audit logging — log row count only, not WHERE clause or deleted data (PII risk)
                 if (config.Security.AuditOperations && deletedRows > 0)
                 {
                     await transactionService.LogOperationAsync(
                         "DELETE",
-                        $"{schemaName}.{tableName}",
-                        $"Deleted {deletedRows} records. WHERE: {whereClause}",
-                        JsonSerializer.Serialize(deletedSample));
+                        $"{safeSchema}.{safeTable}",
+                        $"Deleted {deletedRows} records");
                 }
 
                 return JsonSerializer.Serialize(new
                 {
                     success = true,
                     deletedRows = deletedRows,
-                    whereClause = whereClause,
-                    warning = affectedRowsCount > 10 ? $"Deleted {deletedRows} rows. Consider backing up data before large deletions." : null,
-                    sampleDeleted = deletedRows > 0 && deletedRows <= 5 ? deletedSample : null
+                    warning = affectedRowsCount > 10 ? $"Deleted {deletedRows} rows. Consider backing up data before large deletions." : (string?)null
                 }, new JsonSerializerOptions { WriteIndented = true });
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 if (useTransaction && transaction != null)
                 {
@@ -146,9 +112,13 @@ public static class DeleteTools
                 throw;
             }
         }
-        catch (Exception ex)
+        catch (SqlException)
         {
-            return JsonSerializer.Serialize(new { error = ex.Message });
+            return JsonSerializer.Serialize(new { error = "A database error occurred while deleting records" });
+        }
+        catch (Exception ex) when (ex is not SqlException)
+        {
+            return JsonSerializer.Serialize(new { error = "An unexpected error occurred while deleting records" });
         }
     }
 }

@@ -1,6 +1,6 @@
 {
   "name": "Data Analytics Dashboard",
-  "connectionString": "Server=analytics-srv;Database=DataWarehouse;User Id=analyst;Password=secure_pwd;TrustServerCertificate=true;",
+  "connectionString": "${MCP_ANALYTICS_CONNECTION_STRING}",
   "allowedSchema": "reporting",
   "permissions": {
     "allowRead": true,
@@ -9,11 +9,11 @@
     "allowSchemaChanges": false
   },
   "security": {
-    "requireWhereClause": false,
+    "requireWhereClause": true,
     "maxRowsPerQuery": 10000,
     "maxRowsPerUpdate": 0,
     "maxRowsPerDelete": 0,
-    "auditOperations": false,
+    "auditOperations": true,
     "backupRecommendations": false
   },
   "querySettings": {

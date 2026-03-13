@@ -1,11 +1,11 @@
 {
   "name": "Trading Application",
-  "connectionString": "Server=(localdb)\\MSSQLLocalDB;Database=Trading;Trusted_Connection=True;",
+  "connectionString": "${MCP_PROJECT1_CONNECTION_STRING}",
   "allowedSchema": "Trading",
   "permissions": {
     "allowRead": true,
-    "allowWrite": true,
-    "allowDelete": true,
+    "allowWrite": false,
+    "allowDelete": false,
     "allowSchemaChanges": false
   },
   "security": {

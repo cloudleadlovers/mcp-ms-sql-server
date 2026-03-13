@@ -32,14 +32,16 @@ public static class InsertTools
 
             var schemaName = config.AllowedSchema;
 
-            // Validate table access
             var validationResult = await securityService.ValidateTableAccessAsync(schemaName, tableName);
             if (!validationResult.IsValid)
             {
                 return JsonSerializer.Serialize(new { error = validationResult.ErrorMessage });
             }
 
-            // Parse JSON records
+            // Sanitize identifiers
+            var safeSchema = SecurityService.SanitizeIdentifier(schemaName);
+            var safeTable = SecurityService.SanitizeIdentifier(tableName);
+
             List<Dictionary<string, object?>> records;
             try
             {
@@ -86,23 +88,22 @@ public static class InsertTools
                         continue;
                     }
 
-                    // Build INSERT statement
+                    // Sanitize column names
                     var columns = record.Keys.ToList();
-                    var columnNames = string.Join(", ", columns.Select(c => $"[{c}]"));
+                    var safeColumns = columns.Select(c => SecurityService.SanitizeIdentifier(c)).ToList();
+                    var columnNames = string.Join(", ", safeColumns.Select(c => $"[{c}]"));
                     var paramNames = string.Join(", ", columns.Select((c, i) => $"@p{i}"));
 
-                    var insertQuery = $"INSERT INTO [{schemaName}].[{tableName}] ({columnNames}) VALUES ({paramNames})";
+                    var insertQuery = $"INSERT INTO [{safeSchema}].[{safeTable}] ({columnNames}) VALUES ({paramNames})";
 
                     using var command = new SqlCommand(insertQuery, connection, transaction);
                     command.CommandTimeout = config.QuerySettings.TimeoutSeconds;
 
-                    // Add parameters
                     for (int i = 0; i < columns.Count; i++)
                     {
                         var value = record[columns[i]];
                         if (value is JsonElement jsonValue)
                         {
-                            // Convert JsonElement to appropriate type
                             value = ConvertJsonElement(jsonValue);
                         }
                         command.Parameters.AddWithValue($"@p{i}", value ?? DBNull.Value);
@@ -113,12 +114,12 @@ public static class InsertTools
                         await command.ExecuteNonQueryAsync();
                         insertedCount++;
                     }
-                    catch (SqlException ex)
+                    catch (SqlException)
                     {
-                        errors.Add($"Row {insertedCount + 1}: {ex.Message}");
+                        errors.Add($"Row {insertedCount + 1}: database error during insert");
                         if (useTransaction)
                         {
-                            throw; // Rollback entire transaction
+                            throw;
                         }
                     }
                 }
@@ -128,12 +129,11 @@ public static class InsertTools
                     await transaction!.CommitAsync();
                 }
 
-                // Audit logging
                 if (config.Security.AuditOperations && insertedCount > 0)
                 {
                     await transactionService.LogOperationAsync(
                         "INSERT",
-                        $"{schemaName}.{tableName}",
+                        $"{safeSchema}.{safeTable}",
                         $"Inserted {insertedCount} records");
                 }
 
@@ -144,7 +144,7 @@ public static class InsertTools
                     errors = errors.Count > 0 ? errors : null
                 }, new JsonSerializerOptions { WriteIndented = true });
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 if (useTransaction && transaction != null)
                 {
@@ -153,9 +153,13 @@ public static class InsertTools
                 throw;
             }
         }
-        catch (Exception ex)
+        catch (SqlException)
         {
-            return JsonSerializer.Serialize(new { error = ex.Message });
+            return JsonSerializer.Serialize(new { error = "A database error occurred while inserting records" });
+        }
+        catch (Exception)
+        {
+            return JsonSerializer.Serialize(new { error = "An unexpected error occurred while inserting records" });
         }
     }
 

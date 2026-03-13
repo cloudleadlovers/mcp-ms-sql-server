@@ -78,9 +78,13 @@ public static class QueryTools
                 truncated = rowCount >= maxRows
             }, new JsonSerializerOptions { WriteIndented = true });
         }
-        catch (Exception ex)
+        catch (SqlException)
         {
-            return JsonSerializer.Serialize(new { error = ex.Message });
+            return JsonSerializer.Serialize(new { error = "A database error occurred while executing the query" });
+        }
+        catch (Exception)
+        {
+            return JsonSerializer.Serialize(new { error = "An unexpected error occurred while executing the query" });
         }
     }
 }

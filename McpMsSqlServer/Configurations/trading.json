@@ -1,11 +1,11 @@
 {
   "name": "trading",
-  "connectionString": "Server=(localdb)\\MSSQLLocalDB;Database=Trading;Trusted_Connection=True;",
+  "connectionString": "${MCP_TRADING_CONNECTION_STRING}",
   "allowedSchema": "dbo",
   "permissions": {
     "allowRead": true,
-    "allowWrite": true,
-    "allowDelete": true,
+    "allowWrite": false,
+    "allowDelete": false,
     "allowSchemaChanges": false
   },
   "security": {
@@ -23,5 +23,5 @@
     "allowSubqueries": true
   },
   "restrictedTables": [ "user_sessions", "payment_tokens" ],
-  "allowedOperations": [ "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE" ]
+  "allowedOperations": [ "SELECT", "INSERT", "UPDATE", "DELETE" ]
 }

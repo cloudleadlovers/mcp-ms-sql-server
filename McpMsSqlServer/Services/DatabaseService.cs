@@ -52,15 +52,28 @@ public class DatabaseService
             
             return JsonSerializer.Serialize(info, new JsonSerializerOptions { WriteIndented = true });
         }
-        catch (Exception ex)
+        catch (SqlException ex)
         {
+            _logger.LogError(ex, "Connection test failed for config {ConfigName}", _configService.CurrentConfig.Name);
             var error = new
             {
                 Success = false,
-                Error = ex.Message,
+                Error = "Connection failed. Check server availability and configuration.",
                 ConfigName = _configService.CurrentConfig.Name
             };
-            
+
+            return JsonSerializer.Serialize(error, new JsonSerializerOptions { WriteIndented = true });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected error during connection test");
+            var error = new
+            {
+                Success = false,
+                Error = "An unexpected error occurred during the connection test.",
+                ConfigName = _configService.CurrentConfig.Name
+            };
+
             return JsonSerializer.Serialize(error, new JsonSerializerOptions { WriteIndented = true });
         }
     }

@@ -85,9 +85,9 @@ public static class PerformanceAnalysisTool
                 summary = GeneratePerformanceSummary(analysisResults)
             }, new JsonSerializerOptions { WriteIndented = true });
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            return JsonSerializer.Serialize(new { error = $"Performance analysis error: {ex.Message}" });
+            return JsonSerializer.Serialize(new { error = "Performance analysis error occurred" });
         }
     }
 
@@ -138,9 +138,9 @@ public static class PerformanceAnalysisTool
                 recommendations = GeneratePerformanceRecommendations(performanceStats)
             }, new JsonSerializerOptions { WriteIndented = true });
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            return JsonSerializer.Serialize(new { error = $"Performance stats error: {ex.Message}" });
+            return JsonSerializer.Serialize(new { error = "Performance stats error occurred" });
         }
     }
 
@@ -446,13 +446,17 @@ public static class PerformanceAnalysisTool
         using var reader = await cmd.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
+            // Truncate query text to prevent exposing full cached queries
+            var rawText = reader.GetString(4);
+            var truncated = rawText.Length > 100 ? rawText[..100] + "..." : rawText;
+
             queries.Add(new TopQuery
             {
                 AvgLogicalReads = reader.GetInt64(0),
                 AvgCpuTimeUs = reader.GetInt64(1),
                 AvgElapsedTimeUs = reader.GetInt64(2),
                 ExecutionCount = reader.GetInt64(3),
-                QueryText = reader.GetString(4)
+                QueryText = truncated
             });
         }
 

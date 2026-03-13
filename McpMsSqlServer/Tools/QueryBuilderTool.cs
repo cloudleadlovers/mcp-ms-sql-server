@@ -109,9 +109,9 @@ public static class QueryBuilderTool
                 examples = GenerateQueryExamples(queryType, tableList[0], config.AllowedSchema)
             }, new JsonSerializerOptions { WriteIndented = true });
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            return JsonSerializer.Serialize(new { error = $"Query builder error: {ex.Message}" });
+            return JsonSerializer.Serialize(new { error = "Query builder error occurred" });
         }
     }
 
@@ -242,7 +242,12 @@ public static class QueryBuilderTool
                     var pkTable = reader.GetString(2);
                     var pkColumn = reader.GetString(3);
                     
-                    suggestions.Add($"JOIN {schema}.{pkTable} ON {schema}.{fkTable}.{fkColumn} = {schema}.{pkTable}.{pkColumn}");
+                    var safeFkTable = SecurityService.SanitizeIdentifier(fkTable);
+                    var safePkTable = SecurityService.SanitizeIdentifier(pkTable);
+                    var safeFkCol = SecurityService.SanitizeIdentifier(fkColumn);
+                    var safePkCol = SecurityService.SanitizeIdentifier(pkColumn);
+                    var safeJoinSchema = SecurityService.SanitizeIdentifier(schema);
+                    suggestions.Add($"JOIN [{safeJoinSchema}].[{safePkTable}] ON [{safeJoinSchema}].[{safeFkTable}].[{safeFkCol}] = [{safeJoinSchema}].[{safePkTable}].[{safePkCol}]");
                 }
             }
         }
@@ -253,7 +258,9 @@ public static class QueryBuilderTool
     private static StringBuilder BuildSelectQuery(string description, List<string> tables, string schema)
     {
         var query = new StringBuilder();
-        
+        var safeSchema = SecurityService.SanitizeIdentifier(schema);
+        var safeTable = SecurityService.SanitizeIdentifier(tables[0]);
+
         // Determine columns
         var columns = "*";
         if (description.Contains("count"))
@@ -270,7 +277,7 @@ public static class QueryBuilderTool
         }
 
         query.AppendLine($"SELECT {columns}");
-        query.AppendLine($"FROM {schema}.{tables[0]}");
+        query.AppendLine($"FROM [{safeSchema}].[{safeTable}]");
         
         // Add WHERE clause components based on description
         var whereConditions = new List<string>();
@@ -328,44 +335,50 @@ public static class QueryBuilderTool
 
     private static StringBuilder BuildInsertTemplate(string description, string table, string schema)
     {
+        var safeSchema = SecurityService.SanitizeIdentifier(schema);
+        var safeTable = SecurityService.SanitizeIdentifier(table);
         var query = new StringBuilder();
-        query.AppendLine($"INSERT INTO {schema}.{table}");
+        query.AppendLine($"INSERT INTO [{safeSchema}].[{safeTable}]");
         query.AppendLine("(column1, column2, column3) -- Replace with actual columns");
         query.AppendLine("VALUES");
         query.AppendLine("(@value1, @value2, @value3); -- Use parameters for safety");
-        
+
         return query;
     }
 
     private static StringBuilder BuildUpdateTemplate(string description, string table, string schema)
     {
+        var safeSchema = SecurityService.SanitizeIdentifier(schema);
+        var safeTable = SecurityService.SanitizeIdentifier(table);
         var query = new StringBuilder();
-        query.AppendLine($"UPDATE {schema}.{table}");
+        query.AppendLine($"UPDATE [{safeSchema}].[{safeTable}]");
         query.AppendLine("SET");
         query.AppendLine("    column1 = @value1, -- Replace with actual columns");
         query.AppendLine("    column2 = @value2");
         query.AppendLine("WHERE");
         query.AppendLine("    id = @id; -- Always include WHERE clause for safety");
-        
+
         return query;
     }
 
     private static StringBuilder BuildDeleteTemplate(string description, string table, string schema)
     {
+        var safeSchema = SecurityService.SanitizeIdentifier(schema);
+        var safeTable = SecurityService.SanitizeIdentifier(table);
         var query = new StringBuilder();
-        query.AppendLine($"DELETE FROM {schema}.{table}");
+        query.AppendLine($"DELETE FROM [{safeSchema}].[{safeTable}]");
         query.AppendLine("WHERE");
         query.AppendLine("    id = @id; -- Always include WHERE clause for safety");
-        
+
         if (description.Contains("soft delete"))
         {
             query.Clear();
             query.AppendLine($"-- Soft delete suggestion:");
-            query.AppendLine($"UPDATE {schema}.{table}");
+            query.AppendLine($"UPDATE [{safeSchema}].[{safeTable}]");
             query.AppendLine("SET is_deleted = 1, deleted_date = GETDATE()");
             query.AppendLine("WHERE id = @id;");
         }
-        
+
         return query;
     }
 
@@ -403,29 +416,32 @@ public static class QueryBuilderTool
 
     private static Dictionary<string, string> GenerateQueryExamples(string queryType, string table, string schema)
     {
+        var safeSchema = SecurityService.SanitizeIdentifier(schema);
+        var safeTable = SecurityService.SanitizeIdentifier(table);
+        var fullName = $"[{safeSchema}].[{safeTable}]";
         var examples = new Dictionary<string, string>();
-        
+
         switch (queryType)
         {
             case "SELECT":
-                examples["Basic"] = $"SELECT * FROM {schema}.{table} WHERE is_active = 1";
-                examples["With Join"] = $"SELECT t1.*, t2.name FROM {schema}.{table} t1 JOIN {schema}.related_table t2 ON t1.id = t2.{table}_id";
-                examples["Aggregation"] = $"SELECT status, COUNT(*) as count FROM {schema}.{table} GROUP BY status";
+                examples["Basic"] = $"SELECT * FROM {fullName} WHERE is_active = 1";
+                examples["With Join"] = $"SELECT t1.*, t2.name FROM {fullName} t1 JOIN [{safeSchema}].[related_table] t2 ON t1.id = t2.{safeTable}_id";
+                examples["Aggregation"] = $"SELECT status, COUNT(*) as count FROM {fullName} GROUP BY status";
                 break;
             case "INSERT":
-                examples["Single"] = $"INSERT INTO {schema}.{table} (name, email) VALUES (@name, @email)";
-                examples["Multiple"] = $"INSERT INTO {schema}.{table} (name, email) VALUES (@name1, @email1), (@name2, @email2)";
+                examples["Single"] = $"INSERT INTO {fullName} (name, email) VALUES (@name, @email)";
+                examples["Multiple"] = $"INSERT INTO {fullName} (name, email) VALUES (@name1, @email1), (@name2, @email2)";
                 break;
             case "UPDATE":
-                examples["Single"] = $"UPDATE {schema}.{table} SET status = @status WHERE id = @id";
-                examples["Conditional"] = $"UPDATE {schema}.{table} SET last_updated = GETDATE() WHERE status = 'pending' AND created_date < DATEADD(day, -7, GETDATE())";
+                examples["Single"] = $"UPDATE {fullName} SET status = @status WHERE id = @id";
+                examples["Conditional"] = $"UPDATE {fullName} SET last_updated = GETDATE() WHERE status = 'pending' AND created_date < DATEADD(day, -7, GETDATE())";
                 break;
             case "DELETE":
-                examples["Single"] = $"DELETE FROM {schema}.{table} WHERE id = @id";
-                examples["Soft Delete"] = $"UPDATE {schema}.{table} SET is_deleted = 1, deleted_date = GETDATE() WHERE id = @id";
+                examples["Single"] = $"DELETE FROM {fullName} WHERE id = @id";
+                examples["Soft Delete"] = $"UPDATE {fullName} SET is_deleted = 1, deleted_date = GETDATE() WHERE id = @id";
                 break;
         }
-        
+
         return examples;
     }
 

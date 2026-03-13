@@ -24,27 +24,27 @@ public static class TableInfoTools
             var config = configService.CurrentConfig;
             var schemaName = config.AllowedSchema;
 
-            // Validate table access
             var validationResult = await securityService.ValidateTableAccessAsync(schemaName, tableName);
             if (!validationResult.IsValid)
             {
                 return JsonSerializer.Serialize(new { error = validationResult.ErrorMessage });
             }
 
+            // Sanitize identifiers
+            var safeSchema = SecurityService.SanitizeIdentifier(schemaName);
+            var safeTable = SecurityService.SanitizeIdentifier(tableName);
+
             using var connection = databaseService.CreateConnection();
             await connection.OpenAsync();
 
-            // Get row count
-            var countQuery = @"
-                SELECT COUNT(*) 
-                FROM [{0}].[{1}]";
-            
-            using var countCommand = new SqlCommand(string.Format(countQuery, schemaName, tableName), connection);
-            var totalRows = (int)await countCommand.ExecuteScalarAsync();
+            // Get row count with sanitized identifiers
+            var countQuery = $"SELECT COUNT(*) FROM [{safeSchema}].[{safeTable}]";
+            using var countCommand = new SqlCommand(countQuery, connection);
+            var totalRows = (int)(await countCommand.ExecuteScalarAsync() ?? 0);
 
-            // Get table metadata
+            // Get table metadata (parameterized)
             var metadataQuery = @"
-                SELECT 
+                SELECT
                     t.create_date,
                     t.modify_date,
                     CAST(SUM(p.rows) AS BIGINT) as row_count,
@@ -71,9 +71,9 @@ public static class TableInfoTools
                 }
             }
 
-            // Get column statistics
+            // Get column statistics (parameterized)
             var statsQuery = @"
-                SELECT 
+                SELECT
                     c.name AS column_name,
                     t.name AS data_type,
                     c.max_length,
@@ -107,23 +107,23 @@ public static class TableInfoTools
                 }
             }
 
-            // Get sample data
-            sampleRows = sampleRows > 0 ? Math.Min(sampleRows, 100) : 10;
-            var sampleQuery = $"SELECT TOP {sampleRows} * FROM [{schemaName}].[{tableName}]";
-            
+            // Get sample data with sanitized identifiers and capped rows
+            sampleRows = sampleRows > 0 ? Math.Min(sampleRows, config.Security.MaxRowsPerQuery) : 10;
+            sampleRows = Math.Min(sampleRows, 100);
+            var sampleQuery = $"SELECT TOP (@rows) * FROM [{safeSchema}].[{safeTable}]";
+
             using var sampleCommand = new SqlCommand(sampleQuery, connection);
+            sampleCommand.Parameters.AddWithValue("@rows", sampleRows);
             using var sampleReader = await sampleCommand.ExecuteReaderAsync();
 
             var sampleData = new List<Dictionary<string, object?>>();
             var columns = new List<string>();
 
-            // Get column names
             for (int i = 0; i < sampleReader.FieldCount; i++)
             {
                 columns.Add(sampleReader.GetName(i));
             }
 
-            // Read sample data
             while (await sampleReader.ReadAsync())
             {
                 var row = new Dictionary<string, object?>();
@@ -146,9 +146,13 @@ public static class TableInfoTools
                 sampleData = sampleData
             }, new JsonSerializerOptions { WriteIndented = true });
         }
-        catch (Exception ex)
+        catch (SqlException)
         {
-            return JsonSerializer.Serialize(new { error = ex.Message });
+            return JsonSerializer.Serialize(new { error = "A database error occurred while retrieving table info" });
+        }
+        catch (Exception)
+        {
+            return JsonSerializer.Serialize(new { error = "An unexpected error occurred while retrieving table info" });
         }
     }
 }

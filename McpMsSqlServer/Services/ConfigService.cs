@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using McpMsSqlServer.Models;
 
 namespace McpMsSqlServer.Services;
@@ -7,44 +8,41 @@ public class ConfigService
 {
     private readonly string _configPath;
     private Dictionary<string, DatabaseConfig> _configurations = new();
-    private string _currentConfigName = "default";
-    
+    private string _currentConfigName = "project";
+
     public DatabaseConfig CurrentConfig => GetConfiguration(_currentConfigName);
-    
+
     public ConfigService()
     {
-        // Get the base directory where the executable is located
         var baseDirectory = AppDomain.CurrentDomain.BaseDirectory;
-        
-        // Look for Configurations folder in the project root (going up from bin/Release/net9.0)
+
         var projectRoot = baseDirectory;
         if (baseDirectory.Contains("bin"))
         {
-            // Navigate up to project root
             projectRoot = Path.GetFullPath(Path.Combine(baseDirectory, "..", "..", ".."));
         }
-        
-        _configPath = Environment.GetEnvironmentVariable("MCP_CONFIG_PATH") 
+
+        _configPath = Environment.GetEnvironmentVariable("MCP_CONFIG_PATH")
             ?? Path.Combine(projectRoot, "Configurations");
-            
+
         LoadConfigurations();
-        
+
         var configName = Environment.GetEnvironmentVariable("MCP_CONFIG_NAME");
         if (!string.IsNullOrEmpty(configName))
         {
             SwitchConfiguration(configName);
         }
     }
-    
+
     private void LoadConfigurations()
     {
         if (!Directory.Exists(_configPath))
         {
             Directory.CreateDirectory(_configPath);
         }
-        
+
         var configFiles = Directory.GetFiles(_configPath, "*.json");
-        
+
         foreach (var file in configFiles)
         {
             try
@@ -54,37 +52,70 @@ public class ConfigService
                 {
                     PropertyNameCaseInsensitive = true
                 });
-                
-                if (config != null)
+
+                if (config == null)
                 {
-                    var configName = Path.GetFileNameWithoutExtension(file);
-                    _configurations[configName] = config;
+                    throw new InvalidOperationException($"Configuration file '{file}' deserialized to null");
                 }
+
+                // Resolve env var placeholders in connection string
+                config.ConnectionString = ResolveEnvironmentVariables(config.ConnectionString);
+
+                // Validate required fields
+                if (string.IsNullOrWhiteSpace(config.AllowedSchema))
+                {
+                    throw new InvalidOperationException($"Configuration '{file}' is missing required 'allowedSchema'");
+                }
+
+                var configName = Path.GetFileNameWithoutExtension(file);
+                _configurations[configName] = config;
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine($"Error loading configuration {file}: {ex.Message}");
+                // Skip configs with unresolved env vars or other issues
+                Console.Error.WriteLine($"WARNING: Skipping configuration {Path.GetFileName(file)}: {ex.Message}");
             }
         }
-        
+
         if (_configurations.Count == 0)
         {
             _configurations["default"] = CreateDefaultConfig();
         }
     }
-    
+
+    /// <summary>
+    /// Replaces ${ENV_VAR_NAME} placeholders with environment variable values.
+    /// Throws if a referenced env var is not set.
+    /// </summary>
+    private static string ResolveEnvironmentVariables(string value)
+    {
+        if (string.IsNullOrEmpty(value)) return value;
+
+        return Regex.Replace(value, @"\$\{(\w+)\}", match =>
+        {
+            var envVarName = match.Groups[1].Value;
+            var envValue = Environment.GetEnvironmentVariable(envVarName);
+            if (string.IsNullOrEmpty(envValue))
+            {
+                throw new InvalidOperationException(
+                    $"Environment variable '{envVarName}' is not set. Set it before starting the MCP server.");
+            }
+            return envValue;
+        });
+    }
+
     public DatabaseConfig GetConfiguration(string name)
     {
-        return _configurations.TryGetValue(name, out var config) 
-            ? config 
+        return _configurations.TryGetValue(name, out var config)
+            ? config
             : _configurations["default"];
     }
-    
+
     public List<string> ListConfigurations()
     {
         return _configurations.Keys.ToList();
     }
-    
+
     public string SwitchConfiguration(string configName)
     {
         if (_configurations.ContainsKey(configName))
@@ -94,7 +125,7 @@ public class ConfigService
         }
         return $"Configuration '{configName}' not found. Available: {string.Join(", ", _configurations.Keys)}";
     }
-    
+
     public string GetCurrentConfigurationInfo()
     {
         var config = CurrentConfig;
@@ -111,9 +142,10 @@ public class ConfigService
             },
             RestrictedTables = config.RestrictedTables,
             AllowedOperations = config.AllowedOperations
+            // ConnectionString intentionally omitted
         }, new JsonSerializerOptions { WriteIndented = true });
     }
-    
+
     private DatabaseConfig CreateDefaultConfig()
     {
         return new DatabaseConfig
