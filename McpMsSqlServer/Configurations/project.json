@@ -1,6 +1,6 @@
 {
   "name": "leadlovers",
-  "connectionString": "Data Source=lsql-interno.leadlovers.site,1433;Initial Catalog=leadlovers;User Id=sys.app;Password=ZQ624hL4i9Z3D7o3;Connection Timeout=600;Command Timeout=300;Max Pool Size=25;TrustServerCertificate=true",
+  "connectionString": "Data Source=lsql-interno.leadlovers.site,1433;Initial Catalog=leadlovers;User Id=mcp;Password=BnmMgUQu41s3hRMb;Connection Timeout=600;Command Timeout=300;Max Pool Size=25;TrustServerCertificate=true",
   "allowedSchema": "dbo",
   "permissions": {
     "allowRead": true,
@@ -23,5 +23,13 @@
     "allowSubqueries": true
   },
   "restrictedTables": [],
-  "allowedOperations": ["SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "DROP"]
+  "allowedOperations": [
+    "SELECT",
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "CREATE",
+    "ALTER",
+    "DROP"
+  ]
 }
