@@ -95,10 +95,44 @@ public class SecurityService
         return schema.Equals(allowedSchema, StringComparison.OrdinalIgnoreCase);
     }
 
+    // Statements that modify data, schema, permissions or server state. Read-only tools must reject them.
+    private static readonly Regex WriteKeywords = new(
+        @"\b(INSERT|UPDATE|DELETE|MERGE|DROP|CREATE|ALTER|TRUNCATE|EXEC|EXECUTE|GRANT|REVOKE|DENY|BACKUP|RESTORE|DBCC|SHUTDOWN|KILL|RECONFIGURE|USE|DECLARE|SET|INTO)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>
+    /// Ensures the query is a single read-only statement (SELECT or a CTE ending in SELECT).
+    /// String literals and bracketed identifiers are stripped first so values like 'DELETE' don't trigger false positives.
+    /// </summary>
+    public static (bool IsValid, string? Error) ValidateReadOnlyStatement(string query)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+            return (false, "Query cannot be empty");
+
+        var stripped = Regex.Replace(query, @"'(?:[^']|'')*'", "''");
+        stripped = Regex.Replace(stripped, @"\[[^\]]*\]", "[x]").Trim().TrimEnd(';').Trim();
+
+        if (stripped.Contains(';'))
+            return (false, "Only a single statement is allowed");
+
+        if (!Regex.IsMatch(stripped, @"^(SELECT|WITH)\b", RegexOptions.IgnoreCase))
+            return (false, "Only SELECT queries are allowed in read-only tools");
+
+        var write = WriteKeywords.Match(stripped);
+        if (write.Success)
+            return (false, $"Keyword '{write.Value.ToUpperInvariant()}' is not allowed in read-only queries");
+
+        return (true, null);
+    }
+
     public async Task<(bool IsValid, string? ErrorMessage)> ValidateQueryAsync(string query)
     {
         return await Task.Run(() =>
         {
+            var readOnly = ValidateReadOnlyStatement(query);
+            if (!readOnly.IsValid)
+                return (readOnly.IsValid, readOnly.Error);
+
             var result = ValidateQuery(query, "SELECT");
             return (result.IsValid, result.Error);
         });
