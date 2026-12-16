@@ -96,6 +96,8 @@ Add to your Claude Desktop configuration:
 
 **Note**: First build the project with `dotnet build -c Release` to create the executable.
 
+The connection string is not stored in the configuration file: the file references an environment variable that the MCP process must receive (see [Connection String Security](#connection-string-security)).
+
 ### 4. Start Using
 
 In Claude Desktop, you can now ask:
@@ -268,16 +270,51 @@ ALTER ROLE SQLAgentReaderRole ADD MEMBER [mcp];
 
 ### Connection String Security
 
-```bash
-# Use environment variables for sensitive data
-export DB_PASSWORD="your_secure_password"
-```
+Never commit a real connection string or password. Every file in `Configurations/` uses a `${VAR}` placeholder that is replaced with the environment variable of the same name when the server starts. If the variable is not set, that configuration is skipped with a warning on stderr, and the server will not reach the intended database.
+
+| Configuration | Environment variable |
+|---|---|
+| `project.json` | `MCP_PROJECT_CONNECTION_STRING` |
+| `default.json` | `MCP_DEFAULT_CONNECTION_STRING` |
+| `analytics.json` | `MCP_ANALYTICS_CONNECTION_STRING` |
+| `project1.json` | `MCP_PROJECT1_CONNECTION_STRING` |
+| `trading.json` | `MCP_TRADING_CONNECTION_STRING` |
+
+A placeholder can also replace only part of the string:
 
 ```json
 {
   "connectionString": "Server=myserver;Database=mydb;User Id=myuser;Password=${DB_PASSWORD};"
 }
 ```
+
+On macOS, keep the value in the login Keychain instead of a plain-text MCP config file. `-w` as the last argument prompts for the value, so it stays out of the shell history:
+
+```bash
+security add-generic-password -a mcp -s mcp-project-connection-string -w
+```
+
+Then start the server through `/bin/sh`, which reads the Keychain item and fails if it is missing:
+
+```json
+{
+  "mcpServers": {
+    "sql-server": {
+      "type": "stdio",
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "set -e; MCP_PROJECT_CONNECTION_STRING=$(security find-generic-password -s mcp-project-connection-string -w); export MCP_PROJECT_CONNECTION_STRING; exec /path/to/McpMsSqlServer/bin/Release/net10.0/McpMsSqlServer"
+      ],
+      "env": {
+        "MCP_CONFIG_NAME": "project"
+      }
+    }
+  }
+}
+```
+
+To rotate the password, update the Keychain item (`security add-generic-password -U -a mcp -s mcp-project-connection-string -w`) and restart the MCP server.
 
 ## 🤝 Contributing
 

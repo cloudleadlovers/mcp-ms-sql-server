@@ -1,6 +1,6 @@
 {
   "name": "leadlovers",
-  "connectionString": "Data Source=lsql-interno.leadlovers.site,1433;Initial Catalog=leadlovers;User Id=mcp;Password=BnmMgUQu41s3hRMb;Connection Timeout=600;Command Timeout=300;Max Pool Size=25;TrustServerCertificate=true",
+  "connectionString": "${MCP_PROJECT_CONNECTION_STRING}",
   "allowedSchema": "dbo",
   "permissions": {
     "allowRead": true,
