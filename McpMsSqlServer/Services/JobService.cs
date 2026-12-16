@@ -201,7 +201,10 @@ public class JobService
                 retryAttempts = s.GetValueOrDefault("retry_attempts"),
                 retryIntervalMinutes = s.GetValueOrDefault("retry_interval"),
                 lastRunAt = AgentDateTime(s, "last_run_date", "last_run_time"),
-                lastRunOutcome = RunStatus(s.GetValueOrDefault("last_run_outcome"))
+                // msdb reports 0 (failed) for steps that never ran
+                lastRunOutcome = AgentDateTime(s, "last_run_date", "last_run_time") == null
+                    ? null
+                    : RunStatus(s.GetValueOrDefault("last_run_outcome"))
             }).ToList(),
             schedules = schedules.Select(s => new
             {
