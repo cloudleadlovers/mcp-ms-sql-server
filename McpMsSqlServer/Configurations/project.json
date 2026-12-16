@@ -23,6 +23,14 @@
     "allowSubqueries": true
   },
   "restrictedTables": [],
+  "jobs": {
+    "enabled": true,
+    "namePrefix": "mcp_",
+    "allowedDatabases": ["leadlovers"],
+    "allowDelete": true,
+    "maxSteps": 20,
+    "maxWaitSeconds": 300
+  },
   "allowedOperations": [
     "SELECT",
     "INSERT",

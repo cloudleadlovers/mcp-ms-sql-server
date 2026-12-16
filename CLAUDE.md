@@ -18,12 +18,14 @@ McpMsSqlServer/
 │   ├── ConnectionTools.cs  # Test database connectivity
 │   ├── QueryBuilderTool.cs # Generate queries from natural language
 │   ├── PerformanceAnalysisTool.cs # Query performance analysis
-│   └── DataDiscoveryTool.cs # Data discovery and profiling
+│   ├── DataDiscoveryTool.cs # Data discovery and profiling
+│   └── JobTools.cs         # SQL Server Agent jobs (create, validate, start, history)
 ├── Services/
 │   ├── DatabaseService.cs   # SQL connection and execution logic
 │   ├── SecurityService.cs   # Query validation and sanitization
 │   ├── ConfigService.cs     # Configuration management
-│   └── TransactionService.cs # Transaction management
+│   ├── TransactionService.cs # Transaction management
+│   └── JobService.cs        # SQL Server Agent jobs through msdb stored procedures
 ├── Models/
 │   └── DatabaseConfig.cs   # Database configuration models
 ├── Configurations/         # Project-based configurations
@@ -62,7 +64,7 @@ MCP_DEBUG=true dotnet run --project McpMsSqlServer
 
 ## Core MCP Tools
 
-### Total Implemented: 16 Tools
+### Total Implemented: 25 Tools
 
 ### Phase 1 Tools (Configuration Management)
 1. **TestConnection** - Test database connectivity with current configuration
@@ -85,6 +87,19 @@ MCP_DEBUG=true dotnet run --project McpMsSqlServer
 14. **DiscoverData** - Search for tables/columns by name patterns and discover relationships
 15. **AnalyzeTableRelationships** - Find all relationships and dependencies for specified tables
 16. **ProfileDataQuality** - Profile data quality and statistics for specified tables
+
+### Phase 4 Tools (SQL Server Agent Jobs, off unless `jobs.enabled`)
+17. **ListJobs** - List jobs visible to the login
+18. **GetJob** - Job steps, schedules, targets, last and next run
+19. **GetJobHistory** - Recent runs with step messages
+20. **ValidateTsql** - Compile T-SQL without running it (SET NOEXEC ON, rolled back)
+21. **ValidateJob** - Check target, schedule, and that every T-SQL step compiles
+22. **CreateJob** - Create a T-SQL job (+ optional schedule); dryRun, replaceIfExists
+23. **SetJobEnabled** - Enable or disable a job
+24. **StartJob** - Run a job now, optionally waiting for the outcome
+25. **DeleteJob** - Delete a job (needs `jobs.allowDelete`)
+
+Job tools only change jobs whose name starts with `jobs.namePrefix` and that are owned by the connection login; steps are T-SQL only and limited to `jobs.allowedDatabases`. The login needs a user in msdb with SQLAgentUserRole (see README).
 
 ## Security Features
 - Schema-based access control
