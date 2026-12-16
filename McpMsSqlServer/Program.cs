@@ -11,6 +11,7 @@ builder.Services.AddSingleton<ConfigService>();
 builder.Services.AddSingleton<DatabaseService>();
 builder.Services.AddSingleton<SecurityService>();
 builder.Services.AddSingleton<TransactionService>();
+builder.Services.AddSingleton<JobService>();
 
 // Add MCP Server
 builder.Services

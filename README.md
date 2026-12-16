@@ -211,6 +211,50 @@ In Claude Desktop, you can now ask:
 - **AnalyzeTableRelationships** - Find table relationships
 - **ProfileDataQuality** - Analyze data quality and statistics
 
+### SQL Server Agent Jobs (9 tools)
+Off by default; turned on per configuration with the `jobs` section (see below).
+- **ListJobs** - List jobs visible to the login, with last/next run and outcome
+- **GetJob** - Steps (with their T-SQL), schedules, targets, last and next run
+- **GetJobHistory** - Recent runs, with each step's status and message
+- **ValidateTsql** - Check that T-SQL compiles in an allowed database, without running it
+- **ValidateJob** - Check a job has steps, a target server and a schedule, and that every T-SQL step compiles
+- **CreateJob** - Create (install) a job with T-SQL steps and an optional schedule; `dryRun` only validates; `replaceIfExists` recreates
+- **SetJobEnabled** - Enable or disable a job
+- **StartJob** - Run a job now; with `waitSeconds` it waits and returns the outcome
+- **DeleteJob** - Delete a job (requires `jobs.allowDelete`)
+
+#### Configuration
+
+```json
+"jobs": {
+  "enabled": true,
+  "namePrefix": "mcp_",
+  "allowedDatabases": ["leadlovers"],
+  "allowDelete": true,
+  "maxSteps": 20,
+  "maxWaitSeconds": 300
+}
+```
+
+Guardrails:
+- The MCP only creates, changes, starts or deletes jobs whose name starts with `namePrefix` **and** that are owned by the login of the connection string. Jobs are always created with that login as owner.
+- Steps are always T-SQL (no CmdExec or PowerShell, which would run as the Agent service account) and may only run in `allowedDatabases` (empty = the connection string's database).
+- Every step is compiled with `SET NOEXEC ON` inside a rolled-back transaction before the job is created; if one fails, nothing is created. Missing tables and procedures are only caught at run time (deferred name resolution), so run the job once with `StartJob` and check it with `ValidateJob`.
+- Jobs are created disabled unless `enabled = true` is passed.
+- A job's steps run with the permissions of its owner, so a job can do anything the MCP login can, without the row limits and WHERE checks of the table tools.
+
+#### SQL Server permissions
+
+The login needs a user in `msdb` with the `SQLAgentUserRole` role (do **not** make it `sysadmin` or `SQLAgentOperatorRole`), and SQL Server Agent must be running:
+
+```sql
+USE msdb;
+CREATE USER [mcp] FOR LOGIN [mcp];
+ALTER ROLE SQLAgentUserRole ADD MEMBER [mcp];
+-- optional, to see every job on the server (read-only):
+ALTER ROLE SQLAgentReaderRole ADD MEMBER [mcp];
+```
+
 ## 🔒 Security Considerations
 
 ### Best Practices

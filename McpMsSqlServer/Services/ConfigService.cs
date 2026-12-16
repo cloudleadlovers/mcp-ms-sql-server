@@ -141,7 +141,8 @@ public class ConfigService
                 config.Security.AuditOperations
             },
             RestrictedTables = config.RestrictedTables,
-            AllowedOperations = config.AllowedOperations
+            AllowedOperations = config.AllowedOperations,
+            Jobs = config.Jobs
             // ConnectionString intentionally omitted
         }, new JsonSerializerOptions { WriteIndented = true });
     }
